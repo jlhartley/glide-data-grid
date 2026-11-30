@@ -14,7 +14,7 @@ import {
     AllCellRenderers,
     type ProvideEditorCallback,
 } from "../src/index.js";
-import type { CustomCell } from "../src/internal/data-grid/data-grid-types.js";
+import type { CustomCell, ProvideEditorComponent } from "../src/internal/data-grid/data-grid-types.js";
 import type { DataEditorRef } from "../src/data-editor/data-editor.js";
 import { assert } from "../src/common/support.js";
 import { vi, type Mock, expect, describe, test, beforeEach, afterEach } from "vitest";
@@ -460,6 +460,8 @@ describe("data-editor", () => {
                 wrapper: Context,
             });
             prep(false);
+            // Let the mount-time overlay preload resolve before exercising keyboard timing.
+            await import("../src/internal/data-grid-overlay-editor/data-grid-overlay-editor.js");
 
             const canvas = screen.getByTestId("data-grid-canvas");
             sendClick(canvas, {
@@ -1618,6 +1620,132 @@ describe("data-editor", () => {
 
         expect(spy).toBeCalledWith([1, 1], expect.objectContaining({ data: "j" }));
         expect(document.body.contains(overlay)).toBe(false);
+    });
+
+    describe("overlay keyboard completion", () => {
+        async function openEditor(props: Partial<React.ComponentProps<typeof DataEditor>> = {}) {
+            const onCellEdited = vi.fn();
+            const onFinishedEditing = vi.fn();
+            render(
+                <DataEditor
+                    {...basicProps}
+                    {...props}
+                    onCellEdited={onCellEdited}
+                    onFinishedEditing={onFinishedEditing}
+                />,
+                { wrapper: Context }
+            );
+            prep();
+            const canvas = screen.getByTestId("data-grid-canvas");
+            const [clientX, clientY] = getCellCenterPositionForDefaultGrid([1, 1]);
+            sendClick(canvas, { clientX, clientY });
+            fireEvent.keyDown(canvas, { key: "j", keyCode: 74 });
+            // Let the lazy overlay render with real timers before controlling completion.
+            const overlay = await screen.findByDisplayValue("j", undefined, { timeout: 2000 });
+            vi.useFakeTimers();
+            return { overlay, onCellEdited, onFinishedEditing };
+        }
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        test("commits exactly once when Enter follows an ordinary key before its timer fires", async () => {
+            const { overlay, onCellEdited, onFinishedEditing } = await openEditor();
+            expect(fireEvent.keyDown(overlay, { key: "k", keyCode: 75 })).toBe(true);
+            fireEvent.change(overlay, { target: { value: "jk" } });
+            expect(fireEvent.keyDown(overlay, { key: "Enter" })).toBe(false);
+            act(() => vi.runAllTimers());
+
+            expect(onFinishedEditing).toHaveBeenCalledTimes(1);
+            expect(onFinishedEditing).toHaveBeenCalledWith(expect.objectContaining({ data: "jk" }), [0, 1]);
+            expect(onCellEdited).toHaveBeenCalledTimes(1);
+            expect(onCellEdited).toHaveBeenCalledWith([1, 1], expect.objectContaining({ data: "jk" }));
+            expect(overlay.isConnected).toBe(false);
+        });
+
+        test.each([
+            ["Enter", false, [0, 1], true],
+            ["Tab", false, [1, 0], true],
+            ["Tab", true, [-1, 0], true],
+            ["Escape", false, [0, 0], false],
+        ] as const)("%s (shift=%s) finishes with movement %j", async (key, shiftKey, movement, saves) => {
+            const { overlay, onCellEdited, onFinishedEditing } = await openEditor();
+            fireEvent.change(overlay, { target: { value: "changed" } });
+            expect(fireEvent.keyDown(overlay, { key, shiftKey })).toBe(false);
+            act(() => vi.runAllTimers());
+
+            expect(onFinishedEditing).toHaveBeenCalledTimes(1);
+            expect(onFinishedEditing).toHaveBeenCalledWith(
+                saves ? expect.objectContaining({ data: "changed" }) : undefined,
+                movement
+            );
+            expect(onCellEdited).toHaveBeenCalledTimes(saves ? 1 : 0);
+            if (saves) expect(onCellEdited).toHaveBeenCalledWith([1, 1], expect.objectContaining({ data: "changed" }));
+            expect(overlay.isConnected).toBe(false);
+        });
+
+        test("Shift+Enter allows multiline input and leaves the overlay open", async () => {
+            const { overlay, onCellEdited, onFinishedEditing } = await openEditor();
+            expect(fireEvent.keyDown(overlay, { key: "Enter", shiftKey: true })).toBe(true);
+            fireEvent.change(overlay, { target: { value: "j\nsecond" } });
+            act(() => vi.runAllTimers());
+
+            expect(overlay).toHaveProperty("value", "j\nsecond");
+            expect(onFinishedEditing).not.toHaveBeenCalled();
+            expect(onCellEdited).not.toHaveBeenCalled();
+            fireEvent.keyDown(overlay, { key: "Enter" });
+            act(() => vi.runAllTimers());
+            expect(onCellEdited).toHaveBeenCalledTimes(1);
+            expect(onCellEdited).toHaveBeenCalledWith([1, 1], expect.objectContaining({ data: "j\nsecond" }));
+        });
+
+        test.each(["accept", "reject", "normalize"])("validation can %s an edit", async mode => {
+            const { overlay, onCellEdited, onFinishedEditing } = await openEditor({
+                validateCell: (_, next) => {
+                    if (next.kind !== GridCellKind.Text || next.data !== "changed") return true;
+                    if (mode === "reject") return false;
+                    if (mode === "normalize") return { ...next, data: "CHANGED", displayData: "CHANGED" };
+                    return true;
+                },
+            });
+            fireEvent.change(overlay, { target: { value: "changed" } });
+            fireEvent.keyDown(overlay, { key: "Enter" });
+            act(() => vi.runAllTimers());
+
+            const value = expect.objectContaining({ data: mode === "normalize" ? "CHANGED" : "changed" });
+            expect(onFinishedEditing).toHaveBeenCalledTimes(1);
+            expect(onFinishedEditing).toHaveBeenCalledWith(mode === "reject" ? undefined : value, [0, 1]);
+            expect(onCellEdited).toHaveBeenCalledTimes(mode === "reject" ? 0 : 1);
+            if (mode !== "reject") expect(onCellEdited).toHaveBeenCalledWith([1, 1], value);
+        });
+
+        test.each([undefined, [-1, 0] as const])(
+            "custom editor can finish while Enter is queued (%j)",
+            async movement => {
+                let complete: (() => void) | undefined;
+                const provideEditor: ProvideEditorCallback<GridCell> = () => ({ editor: Editor });
+                const Editor: ProvideEditorComponent<GridCell> = ({ value, onFinishedEditing }) => {
+                    complete = () => onFinishedEditing(value, movement);
+                    return <input value={value.kind === GridCellKind.Text ? value.data : ""} readOnly />;
+                };
+                const { overlay, onCellEdited, onFinishedEditing } = await openEditor({ provideEditor });
+                fireEvent.keyDown(overlay, { key: "Enter" });
+                act(() => complete?.());
+                act(() => vi.runAllTimers());
+
+                expect(onCellEdited).toHaveBeenCalledTimes(1);
+                expect(onCellEdited).toHaveBeenCalledWith([1, 1], expect.objectContaining({ data: "j" }));
+                expect(onFinishedEditing).toHaveBeenCalledTimes(1);
+                expect(onFinishedEditing).toHaveBeenCalledWith(
+                    expect.objectContaining({ data: "j" }),
+                    movement ?? [0, 1]
+                );
+            }
+        );
     });
 
     test("Send edit with click off", async () => {

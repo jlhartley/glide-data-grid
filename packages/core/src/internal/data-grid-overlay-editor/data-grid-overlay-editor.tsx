@@ -152,6 +152,9 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
                 event.preventDefault();
                 customMotion.current = [event.shiftKey ? -1 : 1, 0];
                 save = true;
+            } else {
+                // An ordinary key's timer could consume a later motion and discard the edit.
+                return;
             }
 
             window.setTimeout(() => {
