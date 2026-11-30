@@ -14,6 +14,7 @@ import {
     type Item,
     type ProvideEditorCallback,
     type ProvideEditorCallbackResult,
+    type ProvideEditorComponent,
     type Rectangle,
     type ValidatedGridCell,
 } from "../data-grid/data-grid-types.js";
@@ -24,6 +25,7 @@ import type { OverlayImageEditorProps } from "./private/image-overlay-editor.js"
 import { useStayOnScreen } from "./use-stay-on-screen.js";
 
 type MovementDirection = -1 | 0 | 1;
+type Movement = readonly [MovementDirection, MovementDirection];
 
 type ImageEditorType = React.ComponentType<OverlayImageEditorProps>;
 
@@ -36,10 +38,7 @@ interface DataGridOverlayEditorProps {
     readonly initialValue?: string;
     readonly bloom?: readonly [number, number];
     readonly theme: Theme;
-    readonly onFinishEditing: (
-        newCell: GridCell | undefined,
-        movement: readonly [MovementDirection, MovementDirection]
-    ) => void;
+    readonly onFinishEditing: (newCell: GridCell | undefined, movement: Movement) => void;
     readonly forceEditMode: boolean;
     readonly highlight: boolean;
     readonly portalElementRef?: React.RefObject<HTMLElement>;
@@ -58,28 +57,9 @@ interface DataGridOverlayEditorProps {
 }
 
 const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps> = p => {
-    const {
-        target,
-        content,
-        onFinishEditing: onFinishEditingIn,
-        forceEditMode,
-        initialValue,
-        imageEditorOverride,
-        markdownDivCreateNode,
-        highlight,
-        className,
-        theme,
-        id,
-        cell,
-        bloom,
-        portalElementRef,
-        validateCell,
-        getCellRenderer,
-        provideEditor,
-        isOutsideClick,
-        customEventTarget,
-        activation,
-    } = p;
+    const { content, forceEditMode, cell, validateCell, getCellRenderer, provideEditor, activation, portalElementRef } =
+        p;
+    const { onFinishEditing: onFinishEditingIn } = p;
 
     const [tempValue, setTempValueRaw] = React.useState<GridCell | undefined>(forceEditMode ? content : undefined);
     const lastValueRef = useCommittedRef(tempValue ?? content);
@@ -109,31 +89,6 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
     const [portalElement, setPortalElement] = React.useState<HTMLElement | null>(() =>
         portalElementRef === undefined ? document.getElementById("portal") : null
     );
-    // A child can remount within the same grid editing session.
-    const editorLifetime = React.useMemo(() => ({ CustomEditor, portalElement }), [CustomEditor, portalElement]);
-    const committedEditorLifetime = useCommittedRef(editorLifetime);
-    const active = React.useRef(true);
-    React.useLayoutEffect(() => {
-        active.current = true;
-        return () => {
-            active.current = false;
-        };
-    }, []);
-
-    const customMotion = React.useRef<{
-        lifetime: typeof editorLifetime;
-        movement: readonly [MovementDirection, MovementDirection];
-    } | undefined>(undefined);
-    const finished = React.useRef(false);
-    const onFinishEditing = React.useCallback<typeof onFinishEditingIn>(
-        (newCell, movement) => {
-            if (!active.current || committedEditorLifetime.current !== editorLifetime || finished.current) return;
-            finished.current = true;
-            onFinishEditingIn(isValid ? newCell : undefined, movement);
-        },
-        [committedEditorLifetime, editorLifetime, isValid, onFinishEditingIn]
-    );
-
     const setTempValue = React.useCallback(
         (newVal: GridCell | undefined) => {
             if (validateCell !== undefined && newVal !== undefined && isEditableGridCell(newVal)) {
@@ -152,23 +107,141 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
         [cell, validateCell, lastValueRef]
     );
 
+    const { ref, style: stayOnScreenStyle } = useStayOnScreen();
+    const finished = React.useRef(false);
+    const finishSession = React.useCallback<DataGridOverlayEditorProps["onFinishEditing"]>(
+        (newCell, movement) => {
+            if (finished.current) return;
+            finished.current = true;
+            onFinishEditingIn(isValid ? newCell : undefined, movement);
+        },
+        [isValid, onFinishEditingIn]
+    );
+
+    // A different editor type resets completion handlers without resetting the session's draft.
+    const [renderedEditor, setRenderedEditor] = React.useState({ type: CustomEditor, key: 0 });
+    if (renderedEditor.type !== CustomEditor) {
+        setRenderedEditor({ type: CustomEditor, key: renderedEditor.key + 1 });
+    }
+
+    React.useLayoutEffect(() => {
+        const nextPortal = p.portalElementRef?.current ?? document.getElementById("portal");
+        if (nextPortal !== portalElement) setPortalElement(nextPortal);
+        // Ref targets can be replaced without changing the ref object. Recheck
+        // on changes to props or local render state, as the original renderer did.
+    }, [p, portalElement, tempValue, isValid, stayOnScreenStyle]);
+    React.useEffect(() => {
+        if (portalElement === null) {
+            // A later sibling's ref may attach after this component's layout effect.
+            const attached = portalElementRef?.current ?? document.getElementById("portal");
+            if (attached !== null) {
+                setPortalElement(attached);
+                return;
+            }
+            // eslint-disable-next-line no-console
+            console.error(
+                'Cannot open Data Grid overlay editor, because portal not found. Please, either provide a portalElementRef or add `<div id="portal" />` as the last child of your `<body>`.'
+            );
+        }
+    }, [portalElement, portalElementRef]);
+    if (portalElement === null || portalElement === undefined) return null;
+
+    // Moving the portal also remounts the lifetime boundary.
+    return createPortal(
+        <OverlayEditorLifetime
+            key={renderedEditor.key}
+            overlay={p}
+            CustomEditor={CustomEditor}
+            editorProvider={editorProvider}
+            useLabel={useLabel}
+            overlayRef={ref}
+            styleOverride={{ ...styleOverrideIn, ...stayOnScreenStyle }}
+            tempValue={tempValue}
+            isValid={isValid}
+            setTempValue={setTempValue}
+            finishSession={finishSession}
+        />,
+        portalElement
+    );
+};
+
+interface OverlayEditorLifetimeProps {
+    readonly overlay: DataGridOverlayEditorProps;
+    readonly CustomEditor: ProvideEditorComponent<GridCell> | undefined;
+    readonly editorProvider: ProvideEditorCallbackResult<GridCell>;
+    readonly useLabel: boolean | undefined;
+    readonly overlayRef: React.RefCallback<HTMLElement | null>;
+    readonly styleOverride: React.CSSProperties;
+    readonly tempValue: GridCell | undefined;
+    readonly isValid: boolean;
+    readonly setTempValue: (value: GridCell | undefined) => void;
+    readonly finishSession: DataGridOverlayEditorProps["onFinishEditing"];
+}
+
+function EditorLiveness({ activeRef }: { readonly activeRef: React.RefObject<boolean> }) {
+    // This sibling runs before the editor's layout effects, including StrictMode replay.
+    React.useLayoutEffect(() => {
+        activeRef.current = true;
+        return () => {
+            activeRef.current = false;
+        };
+    }, [activeRef]);
+    return null;
+}
+
+function OverlayEditorLifetime({
+    overlay,
+    CustomEditor,
+    editorProvider,
+    useLabel,
+    overlayRef,
+    styleOverride,
+    tempValue,
+    isValid,
+    setTempValue,
+    finishSession,
+}: OverlayEditorLifetimeProps) {
+    const {
+        target,
+        content,
+        className,
+        id,
+        initialValue,
+        bloom,
+        theme,
+        forceEditMode,
+        highlight,
+        portalElementRef,
+        imageEditorOverride,
+        markdownDivCreateNode,
+        activation,
+        isOutsideClick,
+        customEventTarget,
+    } = overlay;
+    const activeRef = React.useRef(false);
+    const pendingMovement = React.useRef<Movement | undefined>(undefined);
+    const onFinishEditing = React.useCallback<DataGridOverlayEditorProps["onFinishEditing"]>(
+        (newCell, movement) => {
+            if (activeRef.current) finishSession(newCell, movement);
+        },
+        [finishSession]
+    );
+
     const onClickOutside = React.useCallback(() => {
         onFinishEditing(tempValue, [0, 0]);
     }, [tempValue, onFinishEditing]);
 
     const onEditorFinished = React.useCallback(
-        (newValue: GridCell | undefined, movement?: readonly [MovementDirection, MovementDirection]) => {
-            const pending = customMotion.current;
-            const inheritedMovement = pending?.lifetime === editorLifetime ? pending.movement : undefined;
-            onFinishEditing(newValue, movement ?? inheritedMovement ?? [0, 0]);
+        (newValue: GridCell | undefined, movement?: Movement) => {
+            onFinishEditing(newValue, movement ?? pendingMovement.current ?? [0, 0]);
         },
-        [editorLifetime, onFinishEditing]
+        [onFinishEditing]
     );
 
     const onKeyDown = React.useCallback(
-        async (event: React.KeyboardEvent) => {
+        (event: React.KeyboardEvent) => {
             let save = false;
-            let movement: readonly [MovementDirection, MovementDirection];
+            let movement: Movement;
             if (event.key === "Escape") {
                 event.stopPropagation();
                 event.preventDefault();
@@ -193,21 +266,16 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
                 return;
             }
 
-            customMotion.current = { lifetime: editorLifetime, movement };
+            pendingMovement.current = movement;
             window.setTimeout(() => {
-                const pending = customMotion.current;
-                if (pending?.lifetime === editorLifetime) {
-                    onFinishEditing(save ? tempValue : undefined, pending.movement);
-                }
+                const pending = pendingMovement.current;
+                if (pending !== undefined) onFinishEditing(save ? tempValue : undefined, pending);
             }, 0);
         },
-        [editorLifetime, onFinishEditing, tempValue]
+        [onFinishEditing, tempValue]
     );
 
     const targetValue = tempValue ?? content;
-
-    const { ref, style: stayOnScreenStyle } = useStayOnScreen();
-
     let pad = true;
     let editor: React.ReactNode;
     let style = true;
@@ -234,30 +302,6 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
         );
     }
 
-    const styleOverride = { ...styleOverrideIn, ...stayOnScreenStyle };
-
-    React.useLayoutEffect(() => {
-        const nextPortal = p.portalElementRef?.current ?? document.getElementById("portal");
-        if (nextPortal !== portalElement) setPortalElement(nextPortal);
-        // Ref targets can be replaced without changing the ref object. Recheck
-        // on changes to props or local render state, as the original renderer did.
-    }, [p, portalElement, tempValue, isValid, stayOnScreenStyle]);
-    React.useEffect(() => {
-        if (portalElement === null) {
-            // A later sibling's ref may attach after this component's layout effect.
-            const attached = portalElementRef?.current ?? document.getElementById("portal");
-            if (attached !== null) {
-                setPortalElement(attached);
-                return;
-            }
-            // eslint-disable-next-line no-console
-            console.error(
-                'Cannot open Data Grid overlay editor, because portal not found. Please, either provide a portalElementRef or add `<div id="portal" />` as the last child of your `<body>`.'
-            );
-        }
-    }, [portalElement, portalElementRef]);
-    if (portalElement === null || portalElement === undefined) return null;
-
     let classWrap = style ? "gdg-style" : "gdg-unstyle";
     if (!isValid) {
         classWrap += " gdg-invalid";
@@ -270,8 +314,9 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
     const bloomX = bloom?.[0] ?? 1;
     const bloomY = bloom?.[1] ?? 1;
 
-    return createPortal(
+    return (
         <ThemeContext.Provider value={theme}>
+            <EditorLiveness activeRef={activeRef} />
             <ClickOutsideContainer
                 style={makeCSSStyle(theme)}
                 className={className}
@@ -280,7 +325,7 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
                 customEventTarget={customEventTarget}
             >
                 <DataGridOverlayEditorStyle
-                    ref={ref}
+                    ref={overlayRef}
                     id={id}
                     className={classWrap}
                     style={styleOverride}
@@ -295,9 +340,8 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
                     </div>
                 </DataGridOverlayEditorStyle>
             </ClickOutsideContainer>
-        </ThemeContext.Provider>,
-        portalElement
+        </ThemeContext.Provider>
     );
-};
+}
 
 export default DataGridOverlayEditor;

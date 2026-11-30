@@ -168,6 +168,110 @@ describe("overlay completion", () => {
         expect(first.onFinish.mock.calls).toEqual([[firstCell, content, [1, 0]]]);
     });
 
+    test("accepts completion from the custom editor during StrictMode layout replay", () => {
+        const editor = setup();
+        let setups = 0;
+        const ReplayEditor: ProvideEditorComponent<GridCell> = ({ onFinishedEditing }) => {
+            React.useLayoutEffect(() => {
+                setups++;
+                if (setups === 2) {
+                    onFinishedEditing(edited, [-1, 0]);
+                    onFinishedEditing(content, [0, 1]);
+                }
+            }, [onFinishedEditing]);
+            return null;
+        };
+        render(<React.StrictMode>{editor.overlay(firstCell, { provideEditor: () => ReplayEditor })}</React.StrictMode>);
+        expect(setups).toBe(2);
+        expect(editor.onFinish.mock.calls).toEqual([[firstCell, edited, [-1, 0]]]);
+    });
+
+    test("A → B → A gives the returning editor a fresh completion lifetime", () => {
+        const a = setup();
+        const EditorB: ProvideEditorComponent<GridCell> = () => null;
+        function strictOverlay(overrides?: React.ComponentProps<typeof DataGridOverlayEditor>["provideEditor"]) {
+            return (
+                <React.StrictMode>
+                    {a.overlay(firstCell, overrides === undefined ? {} : { provideEditor: overrides })}
+                </React.StrictMode>
+            );
+        }
+        const { rerender } = render(strictOverlay());
+        const firstA = a.retained();
+        pressEnter();
+        rerender(strictOverlay(() => EditorB));
+        rerender(strictOverlay());
+
+        act(() => firstA(content, [1, 0]));
+        flush();
+        expect(a.onFinish.mock.calls).toEqual([]);
+        act(() => a.retained()(edited));
+        expect(a.onFinish.mock.calls).toEqual([[firstCell, edited, [0, 0]]]);
+    });
+
+    test("replacing the rendered editor does not reopen a finished session", () => {
+        const editor = setup();
+        const next = setup(editor.onFinish);
+        const { rerender } = render(editor.overlay());
+        act(() => editor.retained()(edited, [1, 0]));
+        rerender(next.overlay());
+        act(() => next.retained()(content, [0, 1]));
+        expect(editor.onFinish.mock.calls).toEqual([[firstCell, edited, [1, 0]]]);
+    });
+
+    test("portal replacement rejects the previous completion and retains the normalized draft", () => {
+        const editor = setup();
+        const previousPortal = document.getElementById("portal");
+        if (previousPortal === null) throw new Error("Test portal is missing");
+        const nextPortal = document.createElement("div");
+        document.body.append(nextPortal);
+        const portalRef = { current: previousPortal };
+        let complete: (() => void) | undefined;
+        const DraftEditor: ProvideEditorComponent<GridCell> = ({ value, onChange, onFinishedEditing }) => {
+            React.useLayoutEffect(() => {
+                complete = () => onFinishedEditing(value, [1, 0]);
+            }, [value, onFinishedEditing]);
+            return (
+                <>
+                    <input
+                        aria-label="draft"
+                        value={value.kind === GridCellKind.Text ? value.data : ""}
+                        onChange={() => onChange(edited)}
+                    />
+                    <button onClick={() => onFinishedEditing(value)}>Finish draft</button>
+                </>
+            );
+        };
+        const normalized = { ...edited, data: "EDITED" };
+        const props = {
+            portalElementRef: portalRef,
+            provideEditor: () => DraftEditor,
+            validateCell: (_: Item, value: GridCell) => (value === edited ? normalized : true),
+        };
+        try {
+            const { rerender } = render(editor.overlay(firstCell, props));
+            fireEvent.change(screen.getByRole("textbox", { name: "draft" }), { target: { value: "edited" } });
+            const previous = screen.getByRole("textbox", { name: "draft" });
+            expect(previous).toHaveProperty("value", normalized.data);
+            fireEvent.keyDown(previous, { key: "Enter" });
+            const previousCompletion = complete;
+            if (previousCompletion === undefined) throw new Error("Draft editor has not mounted");
+
+            portalRef.current = nextPortal;
+            rerender(editor.overlay(firstCell, props));
+            const next = screen.getByRole("textbox", { name: "draft" });
+            expect(nextPortal.contains(next)).toBe(true);
+            expect(next).toHaveProperty("value", normalized.data);
+            act(previousCompletion);
+            flush();
+            expect(editor.onFinish.mock.calls).toEqual([]);
+            fireEvent.click(screen.getByRole("button", { name: "Finish draft" }));
+            expect(editor.onFinish.mock.calls).toEqual([[firstCell, normalized, [0, 0]]]);
+        } finally {
+            nextPortal.remove();
+        }
+    });
+
     test("StrictMode replay leaves future keyboard and custom completion active", () => {
         const editor = setup();
         const secondCell: Item = [1, 0];
