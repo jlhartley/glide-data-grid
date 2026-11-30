@@ -1,6 +1,6 @@
 {
     "name": "@jlhartley/glide-data-grid-cells",
-    "version": "6.0.4-alpha30",
+    "version": "6.0.4-alpha31",
     "publishConfig": {
         "access": "restricted",
         "registry": "https://npm.pkg.github.com"
@@ -54,7 +54,7 @@
         "canvas"
     ],
     "dependencies": {
-        "@glideapps/glide-data-grid": "workspace:@jlhartley/glide-data-grid@6.0.4-alpha30",
+        "@glideapps/glide-data-grid": "workspace:@jlhartley/glide-data-grid@6.0.4-alpha31",
         "@linaria/react": "catalog:",
         "@toast-ui/editor": "3.2.2",
         "@toast-ui/react-editor": "3.2.3",
