@@ -1653,6 +1653,30 @@ describe("data-editor", () => {
             vi.useRealTimers();
         });
 
+        test("restarting the same cell invalidates its previous editor session", async () => {
+            let complete: (() => void) | undefined;
+            const Editor: ProvideEditorComponent<GridCell> = ({ value, onFinishedEditing }) => {
+                React.useLayoutEffect(() => {
+                    complete = () => onFinishedEditing(value, [1, 0]);
+                }, [value, onFinishedEditing]);
+                return <input value={value.kind === GridCellKind.Text ? value.data : ""} readOnly />;
+            };
+            const { overlay, onCellEdited, onFinishedEditing } = await openEditor({ provideEditor: () => Editor });
+            const completeFirst = complete;
+            fireEvent.keyDown(overlay, { key: "Enter" });
+            fireEvent.keyDown(screen.getByTestId("data-grid-canvas"), { key: "b", keyCode: 66 });
+
+            act(() => completeFirst?.());
+            act(() => vi.runAllTimers());
+            expect(onCellEdited.mock.calls).toEqual([]);
+            expect(onFinishedEditing.mock.calls).toEqual([]);
+
+            fireEvent.keyDown(screen.getByDisplayValue("b"), { key: "Enter" });
+            act(() => vi.runAllTimers());
+            expect(onCellEdited.mock.calls).toEqual([[[1, 1], expect.objectContaining({ data: "b" })]]);
+            expect(onFinishedEditing.mock.calls).toEqual([[expect.objectContaining({ data: "b" }), [0, 1]]]);
+        });
+
         test("commits exactly once when Enter follows an ordinary key before its timer fires", async () => {
             const { overlay, onCellEdited, onFinishedEditing } = await openEditor();
             expect(fireEvent.keyDown(overlay, { key: "k", keyCode: 75 })).toBe(true);

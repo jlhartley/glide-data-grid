@@ -110,3 +110,35 @@ test("controlled timers preserve the edit when an ordinary key and Enter arrive 
     });
     await expectCompletion(page, "jk", [0, 1]);
 });
+
+test("native editing survives custom editor replacement and a retained callback", async ({ page }) => {
+    await page.goto("/?lifecycle");
+    await page.waitForLoadState("networkidle");
+    await page.locator(".dvn-scroller").click({ position: { x: 100, y: 50 } });
+    await expect(page.getByTestId("data-grid-canvas")).toBeFocused();
+    await page.keyboard.press("a");
+
+    const first = page.getByRole("textbox", { name: "First custom editor" });
+    await expect(first).toBeFocused();
+    await page.keyboard.type("bc");
+    await page.getByRole("button", { name: "Replace editor" }).click();
+
+    const replacement = page.getByRole("textbox", { name: "Replacement custom editor" });
+    await expect(replacement).toBeFocused();
+    await expect(replacement).toHaveValue("abc");
+    await page.getByRole("button", { name: "Invoke previous completion" }).click();
+    await expect(replacement).toHaveValue("abc");
+    expect(
+        await page.evaluate(() => {
+            const results = window.results as typeof window.results & { edits: unknown[]; finishes: unknown[] };
+            return { edits: results.edits, finishes: results.finishes };
+        })
+    ).toEqual({ edits: [], finishes: [] });
+
+    await replacement.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("def");
+    // The custom editor consumes Tab and requests vertical movement instead.
+    await page.keyboard.press("Tab");
+    await expectCompletion(page, "abcdef", [0, 1]);
+});
