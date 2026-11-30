@@ -775,7 +775,9 @@ export const emptyGridSelection: GridSelection = {
 const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorProps> = (p, forwardedRef) => {
     const [gridSelectionInner, setGridSelectionInner] = React.useState<GridSelection>(emptyGridSelection);
 
+    const overlaySession = React.useRef(0);
     const [overlay, setOverlay] = React.useState<{
+        session: number;
         target: Rectangle;
         content: GridCell;
         theme: FullTheme;
@@ -1449,7 +1451,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     );
 
     const setOverlaySimple = React.useCallback(
-        (val: Omit<NonNullable<typeof overlay>, "theme">) => {
+        (val: Omit<NonNullable<typeof overlay>, "theme" | "session">) => {
             const [col, row] = val.cell;
             const column = mangledCols[col];
             const groupTheme =
@@ -1459,6 +1461,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
 
             setOverlay({
                 ...val,
+                session: ++overlaySession.current,
                 theme: mergeAndRealizeTheme(mergedTheme, groupTheme, colTheme, rowTheme, val.content.themeOverride),
             });
         },
@@ -4368,6 +4371,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                 {overlay !== undefined && (
                     <React.Suspense fallback={null}>
                         <DataGridOverlayEditor
+                            key={overlay.session}
                             {...overlay}
                             validateCell={validateCell}
                             bloom={editorBloom}

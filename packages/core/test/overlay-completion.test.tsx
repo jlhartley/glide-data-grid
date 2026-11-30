@@ -126,4 +126,59 @@ describe("overlay completion", () => {
         const movement = source === "custom" ? [1, 0] : source === "keyboard" ? [0, 1] : [0, 0];
         expect(onFinish.mock.calls).toEqual([[firstCell, content, movement]]);
     });
+    test.each(["keyboard", "custom"])("ignores stale %s completion after unmount", source => {
+        const editor = setup();
+        const { unmount } = render(editor.overlay());
+        const complete = editor.retained();
+        if (source === "keyboard") pressEnter();
+        unmount();
+        if (source === "custom") act(() => complete(edited, [1, 0]));
+        flush();
+        expect(editor.onFinish.mock.calls).toEqual([]);
+    });
+
+    test("a replaced editing session cannot finish or interfere with the next cell", () => {
+        const editor = setup();
+        const secondCell: Item = [1, 0];
+        const { rerender } = render(editor.overlay());
+        const completeFirst = editor.retained();
+        pressEnter();
+        rerender(editor.overlay(secondCell));
+        act(() => completeFirst(edited, [-1, 0]));
+        flush();
+        expect(editor.onFinish.mock.calls).toEqual([]);
+
+        act(() => editor.retained()(edited, [0, 1]));
+        expect(editor.onFinish.mock.calls).toEqual([[secondCell, edited, [0, 1]]]);
+    });
+
+    test("replacing a custom editor type invalidates its timer and retained callback in the same overlay", () => {
+        const first = setup();
+        const Replacement: ProvideEditorComponent<GridCell> = () => <input aria-label="replacement" readOnly />;
+        const { rerender } = render(first.overlay());
+        const completeFirst = first.retained();
+        pressEnter();
+        rerender(first.overlay(firstCell, { provideEditor: () => Replacement }));
+        act(() => completeFirst(edited, [-1, 0]));
+        flush();
+        expect(first.onFinish.mock.calls).toEqual([]);
+
+        fireEvent.keyDown(screen.getByRole("textbox", { name: "replacement" }), { key: "Tab" });
+        flush();
+        expect(first.onFinish.mock.calls).toEqual([[firstCell, content, [1, 0]]]);
+    });
+
+    test("StrictMode replay leaves future keyboard and custom completion active", () => {
+        const editor = setup();
+        const secondCell: Item = [1, 0];
+        const { rerender } = render(<React.StrictMode>{editor.overlay()}</React.StrictMode>);
+        pressEnter();
+        flush();
+        rerender(<React.StrictMode>{editor.overlay(secondCell)}</React.StrictMode>);
+        act(() => editor.retained()(edited, [-1, 0]));
+        expect(editor.onFinish.mock.calls).toEqual([
+            [firstCell, content, [0, 1]],
+            [secondCell, edited, [-1, 0]],
+        ]);
+    });
 });
