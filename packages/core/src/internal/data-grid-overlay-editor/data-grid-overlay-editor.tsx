@@ -89,8 +89,11 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
         return !(isEditableGridCell(content) && validateCell?.(cell, content, content) === false);
     });
 
+    const finished = React.useRef(false);
     const onFinishEditing = React.useCallback<typeof onFinishEditingIn>(
         (newCell, movement) => {
+            if (finished.current) return;
+            finished.current = true;
             onFinishEditingIn(isValid ? newCell : undefined, movement);
         },
         [isValid, onFinishEditingIn]
@@ -114,18 +117,15 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
         [cell, validateCell, lastValueRef]
     );
 
-    const finished = React.useRef(false);
     const customMotion = React.useRef<[MovementDirection, MovementDirection] | undefined>(undefined);
 
     const onClickOutside = React.useCallback(() => {
         onFinishEditing(tempValue, [0, 0]);
-        finished.current = true;
     }, [tempValue, onFinishEditing]);
 
     const onEditorFinished = React.useCallback(
         (newValue: GridCell | undefined, movement?: readonly [MovementDirection, MovementDirection]) => {
             onFinishEditing(newValue, movement ?? customMotion.current ?? [0, 0]);
-            finished.current = true;
         },
         [onFinishEditing]
     );
@@ -158,9 +158,8 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
             }
 
             window.setTimeout(() => {
-                if (!finished.current && customMotion.current !== undefined) {
+                if (customMotion.current !== undefined) {
                     onFinishEditing(save ? tempValue : undefined, customMotion.current);
-                    finished.current = true;
                 }
             }, 0);
         },
