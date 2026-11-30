@@ -1636,16 +1636,12 @@ describe("data-editor", () => {
                 { wrapper: Context }
             );
             prep();
-            await act(async () => {
-                await import("../src/internal/data-grid-overlay-editor/data-grid-overlay-editor.js");
-                await new Promise(resolve => window.setTimeout(resolve, 10));
-            });
-
             const canvas = screen.getByTestId("data-grid-canvas");
             const [clientX, clientY] = getCellCenterPositionForDefaultGrid([1, 1]);
             sendClick(canvas, { clientX, clientY });
             fireEvent.keyDown(canvas, { key: "j", keyCode: 74 });
-            const overlay = await screen.findByDisplayValue("j");
+            // Let the lazy overlay render with real timers before controlling completion.
+            const overlay = await screen.findByDisplayValue("j", undefined, { timeout: 2000 });
             vi.useFakeTimers();
             return { overlay, onCellEdited, onFinishedEditing };
         }

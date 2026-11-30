@@ -60,6 +60,27 @@ for (const [key, movement] of [
     }
 }
 
+test("native Shift+Enter inserts a newline and keeps the edit open", async ({ page }) => {
+    const editor = await openTextEditor(page);
+    await page.keyboard.type("ust the first line");
+    await expect(editor).toHaveValue("just the first line");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("second line");
+
+    const value = "just the first line\nsecond line";
+    await expect(editor).toHaveValue(value);
+    await expect(editor).toBeFocused();
+    expect(
+        await page.evaluate(() => {
+            const results = window.results as typeof window.results & { edits: unknown[]; finishes: unknown[] };
+            return { edits: results.edits, finishes: results.finishes };
+        })
+    ).toEqual({ edits: [], finishes: [] });
+
+    await page.keyboard.press("Enter");
+    await expectCompletion(page, value, [0, 1]);
+});
+
 test("controlled timers preserve the edit when an ordinary key and Enter arrive in the same task", async ({ page }) => {
     const editor = await openTextEditor(page);
     await editor.evaluate(async input => {
