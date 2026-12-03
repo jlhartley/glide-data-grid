@@ -89,8 +89,10 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
     const [portalElement, setPortalElement] = React.useState<HTMLElement | null>(() =>
         portalElementRef === undefined ? document.getElementById("portal") : null
     );
+    const finished = React.useRef(false);
     const setTempValue = React.useCallback(
         (newVal: GridCell | undefined) => {
+            if (finished.current) return;
             if (validateCell !== undefined && newVal !== undefined && isEditableGridCell(newVal)) {
                 const validResult = validateCell(cell, newVal, lastValueRef.current);
                 if (validResult === false) {
@@ -108,7 +110,6 @@ const DataGridOverlayEditor: React.FunctionComponent<DataGridOverlayEditorProps>
     );
 
     const { ref, style: stayOnScreenStyle } = useStayOnScreen();
-    const finished = React.useRef(false);
     const finishSession = React.useCallback<DataGridOverlayEditorProps["onFinishEditing"]>(
         (newCell, movement) => {
             if (finished.current) return;
@@ -219,6 +220,13 @@ function OverlayEditorLifetime({
         customEventTarget,
     } = overlay;
     const activeRef = React.useRef(false);
+    const setTempValueRef = useCommittedRef(setTempValue);
+    const onEditorChange = React.useCallback<OverlayEditorLifetimeProps["setTempValue"]>(
+        value => {
+            if (activeRef.current) setTempValueRef.current(value);
+        },
+        [setTempValueRef]
+    );
     const pendingMovement = React.useRef<Movement | undefined>(undefined);
     const onFinishEditing = React.useCallback<DataGridOverlayEditorProps["onFinishEditing"]>(
         (newCell, movement) => {
@@ -287,7 +295,7 @@ function OverlayEditorLifetime({
                 portalElementRef={portalElementRef}
                 isHighlighted={highlight}
                 activation={activation}
-                onChange={setTempValue}
+                onChange={onEditorChange}
                 value={targetValue}
                 initialValue={initialValue}
                 onFinishedEditing={onEditorFinished}
