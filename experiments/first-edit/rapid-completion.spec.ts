@@ -111,7 +111,7 @@ test("controlled timers preserve the edit when an ordinary key and Enter arrive 
     await expectCompletion(page, "jk", [0, 1]);
 });
 
-test("native editing survives custom editor replacement and a retained callback", async ({ page }) => {
+test("native editing survives custom editor replacement and retained callbacks", async ({ page }) => {
     await page.goto("/?lifecycle");
     await page.waitForLoadState("networkidle");
     await page.locator(".dvn-scroller").click({ position: { x: 100, y: 50 } });
@@ -127,7 +127,9 @@ test("native editing survives custom editor replacement and a retained callback"
     await expect(replacement).toBeFocused();
     await expect(replacement).toHaveValue("abc");
     await page.getByRole("button", { name: "Invoke previous completion" }).click();
+    await page.getByRole("button", { name: "Invoke previous change" }).click();
     await expect(replacement).toHaveValue("abc");
+    await expect(replacement).toHaveAttribute("aria-invalid", "false");
     expect(
         await page.evaluate(() => {
             const results = window.results as typeof window.results & { edits: unknown[]; finishes: unknown[] };

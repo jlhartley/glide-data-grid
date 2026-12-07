@@ -272,6 +272,117 @@ describe("overlay completion", () => {
         }
     });
 
+    test.each(["editor type", "portal"])("ignores a delayed change after replacing the %s", async replacement => {
+        const editor = setup();
+        const portal = document.getElementById("portal");
+        if (portal === null) throw new Error("Test portal is missing");
+        const nextPortal = document.createElement("div");
+        document.body.append(nextPortal);
+        const portalElementRef = { current: portal };
+        const rejected = { ...content, data: "stale" };
+        const normalized = { ...edited, data: "EDITED" };
+        const validateCell = vi.fn((_cell: Item, value: GridCell) =>
+            value === rejected ? false : value === edited ? normalized : true
+        );
+        let change: EditorProps["onChange"] | undefined;
+        const DraftEditor: ProvideEditorComponent<GridCell> = ({ onChange, value, isValid }) => {
+            React.useLayoutEffect(() => {
+                change = onChange;
+            }, [onChange]);
+            return (
+                <input
+                    aria-label="editor"
+                    aria-invalid={!isValid}
+                    value={value.kind === GridCellKind.Text ? value.data : ""}
+                    readOnly
+                />
+            );
+        };
+        const ReplacementEditor: ProvideEditorComponent<GridCell> = props => <DraftEditor {...props} />;
+        function overlay(Editor = DraftEditor) {
+            return editor.overlay(firstCell, { portalElementRef, validateCell, provideEditor: () => Editor });
+        }
+
+        try {
+            const { rerender } = render(overlay());
+            const initialChange = change;
+            if (initialChange === undefined) throw new Error("Editor has not mounted");
+            // Capture the old callback now and release it only after replacement commits.
+            const delayedChange = Promise.resolve().then(() => initialChange(rejected));
+
+            if (replacement === "portal") portalElementRef.current = nextPortal;
+            rerender(overlay(replacement === "portal" ? DraftEditor : ReplacementEditor));
+            const currentChange = change;
+            if (currentChange === undefined) throw new Error("Replacement editor has not mounted");
+            act(() => currentChange(edited));
+            expect(screen.getByRole("textbox")).toHaveProperty("value", normalized.data);
+            const validationCalls = validateCell.mock.calls.length;
+
+            await act(async () => delayedChange);
+            const input = screen.getByRole("textbox");
+            const draft = {
+                value: (input as HTMLInputElement).value,
+                invalid: input.getAttribute("aria-invalid"),
+                validationCalls: validateCell.mock.calls.length,
+            };
+            pressEnter();
+            flush();
+            expect({ ...draft, completions: editor.onFinish.mock.calls }).toEqual({
+                value: normalized.data,
+                invalid: "false",
+                validationCalls,
+                completions: [[firstCell, normalized, [0, 1]]],
+            });
+        } finally {
+            nextPortal.remove();
+        }
+    });
+
+    test("ignores a change reentered from completion while the editor is still mounted", () => {
+        const onFinish = vi.fn();
+        const editor = setup(onFinish);
+        const rejected = { ...content, data: "late" };
+        const validateCell = vi.fn((_cell: Item, value: GridCell) => value !== rejected);
+        const DraftEditor: ProvideEditorComponent<GridCell> = ({ onChange, onFinishedEditing, value, isValid }) => (
+            <button
+                aria-invalid={!isValid}
+                onClick={() => {
+                    onFinish.mockImplementationOnce(() => onChange(rejected));
+                    onFinishedEditing(value, [1, 0]);
+                }}
+            >
+                {value.kind === GridCellKind.Text ? value.data : ""}
+            </button>
+        );
+        render(editor.overlay(firstCell, { validateCell, provideEditor: () => DraftEditor }));
+        const validationCalls = validateCell.mock.calls.length;
+        fireEvent.click(screen.getByRole("button", { name: content.data }));
+        const button = screen.getByRole("button");
+        expect(button.textContent).toBe(content.data);
+        expect(button.getAttribute("aria-invalid")).toBe("false");
+        expect(validateCell).toHaveBeenCalledTimes(validationCalls);
+        expect(onFinish.mock.calls).toEqual([[firstCell, content, [1, 0]]]);
+    });
+
+    test("accepts a change during StrictMode layout replay with stable callback identity", () => {
+        const editor = setup();
+        const changes: EditorProps["onChange"][] = [];
+        const ReplayEditor: ProvideEditorComponent<GridCell> = ({ onChange, value }) => {
+            React.useLayoutEffect(() => {
+                changes.push(onChange);
+                if (changes.length === 2) onChange(edited);
+            }, [onChange]);
+            return <input aria-label="editor" value={value.kind === GridCellKind.Text ? value.data : ""} readOnly />;
+        };
+        render(<React.StrictMode>{editor.overlay(firstCell, { provideEditor: () => ReplayEditor })}</React.StrictMode>);
+        expect(changes).toHaveLength(2);
+        expect(changes[0]).toBe(changes[1]);
+        expect(screen.getByRole("textbox")).toHaveProperty("value", edited.data);
+        pressEnter();
+        flush();
+        expect(editor.onFinish.mock.calls).toEqual([[firstCell, edited, [0, 1]]]);
+    });
+
     test("StrictMode replay leaves future keyboard and custom completion active", () => {
         const editor = setup();
         const secondCell: Item = [1, 0];

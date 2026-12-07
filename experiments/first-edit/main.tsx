@@ -40,13 +40,18 @@ document.addEventListener("focusin", e => {
     if (start && ["INPUT", "TEXTAREA"].includes(e.target.tagName)) window.results.latency ??= performance.now() - start;
 });
 let finishFirstEditor: (() => void) | undefined;
-function LifecycleEditor({ value, onChange, onFinishedEditing, first }) {
+let changeFirstEditor: (() => void) | undefined;
+function LifecycleEditor({ value, onChange, onFinishedEditing, isValid, first }) {
     React.useLayoutEffect(() => {
-        if (first) finishFirstEditor = () => onFinishedEditing(value, [1, 0]);
-    }, [first, onFinishedEditing, value]);
+        if (first) {
+            finishFirstEditor = () => onFinishedEditing(value, [1, 0]);
+            changeFirstEditor = () => onChange({ ...value, data: "stale" });
+        }
+    }, [first, onChange, onFinishedEditing, value]);
     return (
         <input
             aria-label={first ? "First custom editor" : "Replacement custom editor"}
+            aria-invalid={!isValid}
             autoFocus
             value={value.data}
             onChange={event => onChange({ ...value, data: event.target.value })}
@@ -79,10 +84,12 @@ function App() {
                 <div className="click-outside-ignore">
                     <button onClick={() => setReplace(true)}>Replace editor</button>
                     <button onClick={() => finishFirstEditor?.()}>Invoke previous completion</button>
+                    <button onClick={() => changeFirstEditor?.()}>Invoke previous change</button>
                 </div>
             )}
             <DataEditor
                 provideEditor={lifecycle ? provideEditor : undefined}
+                validateCell={lifecycle ? (_, value) => value.data !== "stale" : undefined}
                 width={700}
                 height={400}
                 columns={[
